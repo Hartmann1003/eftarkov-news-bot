@@ -111,9 +111,14 @@ def parse_article(article: Tag) -> dict[str, Any] | None:
                 content_parts.append(text)
     content = "\n\n".join(content_parts)
 
-    # 5. 官方图片 URL（去重并转为完整绝对路径）
+    # 5. 官方图片与视频 URL（去重并转为完整绝对路径）
     images: list[str] = []
     seen_images: set[str] = set()
+    videos: list[str] = []
+    seen_videos: set[str] = set()
+    video_posters: list[str] = []
+    seen_posters: set[str] = set()
+
     media_el = article.select_one("div.news-media")
     if media_el:
         for fig in media_el.select("figure"):
@@ -131,6 +136,25 @@ def parse_article(article: Tag) -> dict[str, Any] | None:
                     seen_images.add(abs_url)
                     images.append(abs_url)
 
+        for vid in media_el.select("video"):
+            raw_vid = (vid.get("src") or "").strip()
+            if not raw_vid:
+                source_tag = vid.select_one("source[src]")
+                if source_tag:
+                    raw_vid = (source_tag.get("src") or "").strip()
+            if raw_vid:
+                abs_vid = urljoin(BASE_URL, raw_vid)
+                if abs_vid not in seen_videos:
+                    seen_videos.add(abs_vid)
+                    videos.append(abs_vid)
+
+            raw_poster = (vid.get("poster") or "").strip()
+            if raw_poster:
+                abs_poster = urljoin(BASE_URL, raw_poster)
+                if abs_poster not in seen_posters:
+                    seen_posters.add(abs_poster)
+                    video_posters.append(abs_poster)
+
     return {
         "news_id": article.get("data-news-id") or original_url,
         "author_display": author_name,
@@ -140,6 +164,8 @@ def parse_article(article: Tag) -> dict[str, Any] | None:
         "original_url": original_url,
         "content": content,
         "images": images,
+        "videos": videos,
+        "video_posters": video_posters,
     }
 
 
@@ -202,9 +228,18 @@ def save_state(state_path: Path, sent_urls: list[str]) -> None:
 
 
 def build_discord_payload(post: dict[str, Any]) -> dict[str, Any]:
-    """将动态转换为 Discord Webhook Embed 卡片格式（支持多图画廊）。"""
+    """将动态转换为 Discord Webhook Embed 卡片格式（支持多图画廊与视频封面/链接）。"""
     original_url = post["original_url"]
-    link_line = f"[查看原始动态]({original_url})"
+    videos: list[str] = post.get("videos") or []
+
+    link_parts: list[str] = []
+    if len(videos) == 1:
+        link_parts.append(f"[🎬 观看视频]({videos[0]})")
+    elif len(videos) > 1:
+        for i, v_url in enumerate(videos, start=1):
+            link_parts.append(f"[🎬 观看视频 {i}]({v_url})")
+    link_parts.append(f"[查看原始动态]({original_url})")
+    link_line = "  |  ".join(link_parts)
 
     content = post["content"].strip()
     if content:
@@ -237,6 +272,7 @@ def build_discord_payload(post: dict[str, Any]) -> dict[str, Any]:
 
     embeds: list[dict[str, Any]] = [main_embed]
     images: list[str] = post["images"]
+    video_posters: list[str] = post.get("video_posters") or []
 
     if images:
         main_embed["image"] = {"url": images[0]}
@@ -248,6 +284,9 @@ def build_discord_payload(post: dict[str, Any]) -> dict[str, Any]:
                     "image": {"url": extra_img},
                 }
             )
+    elif video_posters:
+        # 纯视频动态在卡片中显示视频封面缩图
+        main_embed["image"] = {"url": video_posters[0]}
 
     return {
         "embeds": embeds,
@@ -266,10 +305,8 @@ def parse_webhook_urls(raw: str) -> list[str]:
     return urls
 
 
-def send_to_discord(webhook_url: str, post: dict[str, Any], max_retries: int = 3) -> None:
-    """透过单一 Discord Webhook 发送 Embed 卡片，内建 Rate Limit 重试机制。"""
-    payload = build_discord_payload(post)
-
+def _post_webhook(webhook_url: str, payload: dict[str, Any], label: str, max_retries: int = 3) -> None:
+    """发送单一 Webhook JSON payload，内建 Rate Limit 重试机制。"""
     for attempt in range(1, max_retries + 1):
         resp = requests.post(webhook_url, json=payload, timeout=20)
         if resp.status_code in (200, 204):
@@ -286,7 +323,20 @@ def send_to_discord(webhook_url: str, post: dict[str, Any], max_retries: int = 3
             continue
         resp.raise_for_status()
 
-    raise RuntimeError(f"发送至 Discord 失败（已达重试上限）：{post['original_url']}")
+    raise RuntimeError(f"发送至 Discord 失败（已达重试上限）：{label}")
+
+
+def send_to_discord(webhook_url: str, post: dict[str, Any], max_retries: int = 3) -> None:
+    """透过单一 Discord Webhook 发送 Embed 卡片；若含视频则附带直链让 Discord 内嵌播放。"""
+    payload = build_discord_payload(post)
+    _post_webhook(webhook_url, payload, post["original_url"], max_retries=max_retries)
+
+    # Discord Embed 无法直接内嵌视频播放器，因此另外发送纯视频直链消息让 Discord 自动渲染可播放视频
+    videos: list[str] = post.get("videos") or []
+    if videos:
+        time.sleep(0.5)
+        video_payload = {"content": "\n".join(videos)}
+        _post_webhook(webhook_url, video_payload, f"{post['original_url']} (video)", max_retries=max_retries)
 
 
 def send_to_all_webhooks(webhook_urls: list[str], post: dict[str, Any]) -> None:
@@ -366,8 +416,8 @@ def main() -> int:
                 preview = preview[:80] + "..."
             print(
                 f"  {idx}. [{post['published_at']}] {post['author_display']} | "
-                f"图:{len(post['images'])} | {post['original_url']}\n"
-                f"     内文: {preview or '(纯图片动态)'}"
+                f"图:{len(post['images'])} 视频:{len(post.get('videos') or [])} | {post['original_url']}\n"
+                f"     内文: {preview or '(纯媒体动态)'}"
             )
         return 0
 
