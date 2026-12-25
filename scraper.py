@@ -39,6 +39,9 @@ HEADERS = {
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
 }
 
+# 预设排除不推播的官方账号（可通过环境变量 EXCLUDED_ACCOUNTS 覆盖，多个以逗号分隔）
+DEFAULT_EXCLUDED_ACCOUNTS = "@tarkovarena"
+
 # 依官方账号区分 Discord Embed 左侧边条颜色
 ACCOUNT_COLORS = {
     "@nikgeneburn": 0xD97706,  # 琥珀金 (Nikita)
@@ -140,7 +143,20 @@ def parse_article(article: Tag) -> dict[str, Any] | None:
     }
 
 
-def fetch_news(url: str = TARGET_URL) -> list[dict[str, Any]]:
+def parse_excluded_accounts(raw: str) -> set[str]:
+    """解析要排除的官方账号 handle 集合（自动补上 @ 并转为小写）。"""
+    excluded: set[str] = set()
+    for part in re.split(r"[\r\n,]+", raw or ""):
+        handle = part.strip().lower()
+        if not handle:
+            continue
+        if not handle.startswith("@"):
+            handle = f"@{handle}"
+        excluded.add(handle)
+    return excluded
+
+
+def fetch_news(url: str = TARGET_URL, excluded_accounts: set[str] | None = None) -> list[dict[str, Any]]:
     """抓取并解析页面上所有官方动态（顺序为网页由上往下，即最新到最旧）。"""
     html = fetch_html(url)
     soup = BeautifulSoup(html, "html.parser")
@@ -149,11 +165,15 @@ def fetch_news(url: str = TARGET_URL) -> list[dict[str, Any]]:
         # 备选选择器，避免未来外层 class 调整
         articles = soup.select("article[data-news-id]")
 
+    excluded = excluded_accounts or set()
     posts: list[dict[str, Any]] = []
     for article in articles:
         parsed = parse_article(article)
-        if parsed:
-            posts.append(parsed)
+        if not parsed:
+            continue
+        if parsed["author_handle"].lower() in excluded:
+            continue
+        posts.append(parsed)
     return posts
 
 
@@ -325,9 +345,14 @@ def main() -> int:
     force_send_latest = args.force_send_latest or force_send_env
     webhook_urls = parse_webhook_urls(os.environ.get("DISCORD_WEBHOOK_URL", ""))
 
+    excluded_raw = os.environ.get("EXCLUDED_ACCOUNTS", DEFAULT_EXCLUDED_ACCOUNTS)
+    excluded_accounts = parse_excluded_accounts(excluded_raw)
+
     print(f"[INFO] 正在抓取：{TARGET_URL}")
-    posts = fetch_news(TARGET_URL)
-    print(f"[INFO] 共解析到 {len(posts)} 则官方动态。")
+    if excluded_accounts:
+        print(f"[INFO] 已排除账号：{', '.join(sorted(excluded_accounts))}")
+    posts = fetch_news(TARGET_URL, excluded_accounts=excluded_accounts)
+    print(f"[INFO] 过滤后共解析到 {len(posts)} 则官方动态。")
 
     if not posts:
         print("[WARN] 未解析到任何动态，请检查目标网页结构是否有变动。")
