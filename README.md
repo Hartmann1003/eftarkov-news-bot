@@ -6,7 +6,7 @@
 
 - `scraper.py`：主程式（`requests` + `BeautifulSoup4` 解析頁面、去重並推送至 Discord Webhook）
 - `requirements.txt`：Python 相依套件清單
-- `.github/workflows/sync_news.yml`：GitHub Actions 每 30 分鐘排程與自動提交 `last_seen.json`
+- `.github/workflows/sync_news.yml`：GitHub Actions 每 10 分鐘排程與自動提交 `last_seen.json`
 - `last_seen.json`：首次執行後自動產生，用來記錄已發送過的「原始动态」連結以防止重複推播
 
 ---
