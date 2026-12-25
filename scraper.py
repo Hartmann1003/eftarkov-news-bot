@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -233,8 +234,20 @@ def build_discord_payload(post: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def parse_webhook_urls(raw: str) -> list[str]:
+    """解析 DISCORD_WEBHOOK_URL，支援以换行或逗号分隔多个频道的 Webhook 网址。"""
+    urls: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[\r\n,]+", raw or ""):
+        url = part.strip()
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    return urls
+
+
 def send_to_discord(webhook_url: str, post: dict[str, Any], max_retries: int = 3) -> None:
-    """透过 Discord Webhook 发送 Embed 卡片，内建 Rate Limit 重试机制。"""
+    """透过单一 Discord Webhook 发送 Embed 卡片，内建 Rate Limit 重试机制。"""
     payload = build_discord_payload(post)
 
     for attempt in range(1, max_retries + 1):
@@ -256,6 +269,17 @@ def send_to_discord(webhook_url: str, post: dict[str, Any], max_retries: int = 3
     raise RuntimeError(f"发送至 Discord 失败（已达重试上限）：{post['original_url']}")
 
 
+def send_to_all_webhooks(webhook_urls: list[str], post: dict[str, Any]) -> None:
+    """将动态依序发送至所有已设定的 Discord Webhook 频道。"""
+    total = len(webhook_urls)
+    for idx, url in enumerate(webhook_urls, start=1):
+        if total > 1:
+            print(f"[INFO]   -> 推播至频道 {idx}/{total}...")
+        send_to_discord(url, post)
+        if idx < total:
+            time.sleep(0.5)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="抓取《逃离塔科夫中文Wiki》官方资讯并推播至 Discord Webhook"
@@ -269,6 +293,11 @@ def parse_args() -> argparse.Namespace:
         "--send-latest",
         action="store_true",
         help="首次执行（无记录档时）测试发送最新一则动态，而非仅静默记录",
+    )
+    parser.add_argument(
+        "--force-send-latest",
+        action="store_true",
+        help="强制重发最新一则动态至所有已设定频道（无视 last_seen.json，用于测试新 Webhook）",
     )
     parser.add_argument(
         "--dry-run",
@@ -287,8 +316,14 @@ def main() -> int:
         "true",
         "yes",
     }
+    force_send_env = os.environ.get("FORCE_SEND_LATEST", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     send_latest_on_init = args.send_latest or send_latest_env
-    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    force_send_latest = args.force_send_latest or force_send_env
+    webhook_urls = parse_webhook_urls(os.environ.get("DISCORD_WEBHOOK_URL", ""))
 
     print(f"[INFO] 正在抓取：{TARGET_URL}")
     posts = fetch_news(TARGET_URL)
@@ -313,16 +348,36 @@ def main() -> int:
 
     state = load_state(state_path)
 
+    # 手动强制测试模式：无视 last_seen.json 直接发送最新一则至所有频道
+    if force_send_latest:
+        if not webhook_urls:
+            print("[ERROR] 已开启强制测试发送，但未设定环境变量 DISCORD_WEBHOOK_URL。", file=sys.stderr)
+            return 1
+        latest_post = posts[0]
+        print(
+            f"[INFO] 强制测试发送最新一则至 {len(webhook_urls)} 个频道："
+            f"{latest_post['author_display']} ({latest_post['original_url']})"
+        )
+        send_to_all_webhooks(webhook_urls, latest_post)
+        if state is None:
+            initial_urls = [p["original_url"] for p in reversed(posts)]
+            save_state(state_path, initial_urls)
+            print(f"[INFO] 同时已初始化记录档 {state_path}。")
+        return 0
+
     # 首次执行（无记录档）
     if state is None:
         print(f"[INFO] 首次执行，未找到记录档 {state_path}。")
         if send_latest_on_init:
-            if not webhook_url:
+            if not webhook_urls:
                 print("[ERROR] 已开启首次发送测试，但未设定环境变量 DISCORD_WEBHOOK_URL。", file=sys.stderr)
                 return 1
             latest_post = posts[0]
-            print(f"[INFO] 首次测试发送最新一则：{latest_post['author_display']} ({latest_post['original_url']})")
-            send_to_discord(webhook_url, latest_post)
+            print(
+                f"[INFO] 首次测试发送最新一则至 {len(webhook_urls)} 个频道："
+                f"{latest_post['author_display']} ({latest_post['original_url']})"
+            )
+            send_to_all_webhooks(webhook_urls, latest_post)
 
         # 将目前页面上的动态由旧到新写入记录档，避免下一次排程时旧闻洗版
         initial_urls = [p["original_url"] for p in reversed(posts)]
@@ -340,17 +395,17 @@ def main() -> int:
         print("[INFO] 目前没有新的官方动态。")
         return 0
 
-    if not webhook_url:
+    if not webhook_urls:
         print("[ERROR] 发现新动态，但未设定环境变量 DISCORD_WEBHOOK_URL。", file=sys.stderr)
         return 1
 
     # 依时间由旧到新依序推送
     new_posts_oldest_first = list(reversed(new_posts))
-    print(f"[INFO] 发现 {len(new_posts_oldest_first)} 则新动态，准备依序推送...")
+    print(f"[INFO] 发现 {len(new_posts_oldest_first)} 则新动态，准备依序推送至 {len(webhook_urls)} 个频道...")
 
     for idx, post in enumerate(new_posts_oldest_first, start=1):
         print(f"[INFO] ({idx}/{len(new_posts_oldest_first)}) 发送：{post['author_display']} - {post['original_url']}")
-        send_to_discord(webhook_url, post)
+        send_to_all_webhooks(webhook_urls, post)
 
         # 每成功发送一则即更新记录档，避免中途失败造成重复推播
         sent_urls.append(post["original_url"])

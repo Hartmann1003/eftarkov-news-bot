@@ -14,6 +14,14 @@ on:
         options:
           - "false"
           - "true"
+      force_send_latest:
+        description: "强制重发最新一则动态至所有频道（无视 last_seen.json，测试新 Webhook 用）"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
 
 permissions:
   contents: write
@@ -43,6 +51,7 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           SEND_LATEST_ON_INIT: ${{ github.event.inputs.send_latest_on_init || 'false' }}
+          FORCE_SEND_LATEST: ${{ github.event.inputs.force_send_latest || 'false' }}
         run: python scraper.py
 
       - name: Commit and push updated state

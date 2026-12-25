@@ -22,7 +22,7 @@
 2. 進入 Repository 頁面的 **Settings** → **Secrets and variables** → **Actions**。
 3. 點擊 **New repository secret**：
    - **Name**：`DISCORD_WEBHOOK_URL`
-   - **Secret**：貼上剛剛複製的 Discord Webhook URL
+   - **Secret**：貼上剛剛複製的 Discord Webhook URL（**支援多頻道**：用換行或逗號 `,` 分隔多個 Webhook 網址即可同時推播）
 4. 點擊 **Add secret** 儲存。
 
 ### 3. 開啟 GitHub Actions 寫入權限
@@ -34,9 +34,9 @@
 ### 4. 手動觸發首次測試
 1. 切換到 Repository 上方的 **Actions** 分頁。
 2. 左側選擇 **Sync EFTarkov Official News**，點擊右側 **Run workflow**。
-3. 可選擇 `send_latest_on_init`：
-   - `false`（預設）：首次執行僅初始化 `last_seen.json` 基線，不發送舊動態洗版。
-   - `true`：首次執行時順便發送最新一則動態到 Discord 測試卡片效果，同時完成基線初始化。
+3. 可選擇測試開關：
+   - `send_latest_on_init`：`true` 可在首次建立 `last_seen.json` 時順便發送最新一則動態。
+   - `force_send_latest`：`true` 可無視 `last_seen.json`，強制重發最新一則動態到所有頻道（更換或新增 Webhook 測試專用）。
 
 ---
 
